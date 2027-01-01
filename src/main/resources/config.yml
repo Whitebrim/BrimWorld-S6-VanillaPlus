@@ -50,3 +50,7 @@ personal-loot:
   prevent-explosions: true
   prevent-hoppers: true
   blacklisted-worlds: []
+
+quiet-villagers:
+  enabled: true
+  blacklisted-worlds: []

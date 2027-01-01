@@ -87,6 +87,11 @@ loadbefore: [BlueMap]
 - **Воронки и `HOPPER_MINECART`:** в `RandomizableContainer.unpackLootTable` NMS сбрасывает `lootTable` до `LootGenerateEvent`, поэтому `onLootGenerate` при `event.getEntity() == null` не просто отменяет событие, но и переносит `event.getLootTable().getKey()` в PDC контейнера.
 - **Исключённые миры и объекты:** архив S1 (`pastPortal.isPastWorld(world)`) и `personal-loot.blacklisted-worlds` не затрагиваются; рамки с элитрами на кораблях Энда намеренно не трогаются (чистая ванилла).
 
+### `QuietVillagersFeature` (тихие торговцы для трейдхоллов)
+- **Переключение:** `Shift+ПКМ` **пустой основной рукой** по взрослому жителю (кроме `NITWIT` и детей) включает/выключает `villager.setAware(false)` с маркером `quiet_villager` в PDC. `setAware(false)` полностью отключает `Brain.tick()`/POI/pathfinding, но сохраняет гравитацию, `FloatGoal` и GUI торговли.
+- **Прокачка и репутация после сделки:** `Villager.updateMerchantTimer` (ап уровня + новые слоты) и `ReputationEventType.TRADE` тикают внутри `Villager.customServerAiStep()` только при `aware == true`. Поэтому по `PlayerTradeEvent` + `InventoryCloseEvent` житель на `55` тиков просыпается с transient-модификатором `Attribute.MOVEMENT_SPEED = -1.0` (`MULTIPLY_SCALAR_1`), чтобы не убежать, после чего возвращается в `setAware(false)`. На `EntitiesLoadEvent` и `EntityTransformEvent` (зомбификация/молния) этот модификатор и `aware` безопасно зачищаются.
+- **Ленивый restock и реролл книг:** restock выполняется при открытии торговли (до 2 раз за 24000 тиков, с интервалом `>= 2400` тиков и проверкой наличия соответствующего рабочего блока в радиусе 2 блоков). Пока `villagerExperience == 0`, постановка/слом рабочей станции в радиусе 2 блоков мгновенно назначает/сбрасывает профессию и вызывает `resetOffers()` в любое время суток; координата `quiet_workstation` привязывает блок 1:1, чтобы соседние ячейки трейдхолла не воровали кафедры друг у друга.
+
 ---
 
 ## 4. Безопасность и деплой
