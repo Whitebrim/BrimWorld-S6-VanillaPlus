@@ -52,6 +52,8 @@ loadbefore: [BlueMap]
 - **Анти-дюп саженцев и защита домов:**
   - Поставленные игроками `NATURAL_LOGS` трекаются в `Chunk.getPersistentDataContainer()` (`placed_natural_logs`, с авто-прунингом и снятием меток на `BlockBreakEvent` и `StructureGrowEvent`) и полностью пропускаются в BFS.
   - `computeEligibleRootKeys(cluster)` **обязан** вызываться **ДО** цикла разрушения `extraLogs`! `extraLogs` сортируется сверху вниз, поэтому к моменту разрушения корня верхних блоков ствола в мире уже нет.
+  - В `isHardBuildingBlock` природные блоки `PALE_MOSS_CARPET`, `MOSS_CARPET`, `NETHER_QUARTZ_ORE` и `SMOOTH_BASALT` **обязаны** явно исключаться до проверки суффиксов (`_CARPET`, `QUARTZ`, `SMOOTH_`), иначе бледные дубы в Pale Garden и деревья у мха считаются домами.
+  - Для `DARK_OAK_LOG` / `PALE_OAK_LOG` (`DarkOakTrunkPlacer`) добавлен добор висящих в кроне боковых веток на расстоянии Чебышева 2 (`isFloatingCanopyBranch`), а watchdog использует `world.rayTraceBlocks(..., FluidCollisionMode.NEVER, true)` (`ignorePassableBlocks=true`), чтобы `PALE_HANGING_MOSS`, `LEAF_LITTER` и трава не сбрасывали рубку в процессе.
 - **CoreProtect + FastLeafDecay:** на каждую пространственную ячейку `8×8×8` вызывается один синтетический `BlockBreakEvent` (под защитой `internalBreakGuard`) для срабатывания `FastLeafDecay` (его CoreProtect логирует сам); остальные брёвна логируются через `coreProtect.logRemoval(...)` напрямую, чтобы избежать дублей в CoreProtect.
 
 ### `GraveGuardFeature` (обход багов `AxGraves 1.34.0`)

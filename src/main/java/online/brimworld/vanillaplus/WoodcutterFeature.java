@@ -178,7 +178,6 @@ public final class WoodcutterFeature implements Listener {
         Bukkit.removeRecipe(key);
         RecipeChoice choice = new RecipeChoice.MaterialChoice(inputs);
         StonecuttingRecipe recipe = new StonecuttingRecipe(key, new ItemStack(output, amount), choice);
-        recipe.setGroup("brim_woodcutter");
         if (Bukkit.addRecipe(recipe)) {
             registeredRecipeKeys.add(key);
         }

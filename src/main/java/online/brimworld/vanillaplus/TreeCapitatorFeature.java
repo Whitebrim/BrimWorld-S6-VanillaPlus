@@ -5,6 +5,7 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Axis;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -43,6 +44,7 @@ import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.util.RayTraceResult;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -528,7 +530,16 @@ public final class TreeCapitatorFeature implements Listener {
                     clearSlowdown(player);
                     return;
                 }
-                Block target = player.getTargetBlockExact(6);
+                if (!player.getWorld().equals(world)
+                    || player.getLocation().distanceSquared(new Location(world, bx + 0.5, by + 0.5, bz + 0.5)) > 64.0) {
+                    clearSlowdown(player);
+                    return;
+                }
+                // Use ignorePassableBlocks=true so pale hanging moss, leaf litter, vines, or grass
+                // between the player and the trunk never prematurely cancel an active chop.
+                Location eye = player.getEyeLocation();
+                RayTraceResult hit = world.rayTraceBlocks(eye, eye.getDirection(), 6.5, FluidCollisionMode.NEVER, true);
+                Block target = hit != null ? hit.getHitBlock() : null;
                 if (target == null || !target.getWorld().equals(world)
                     || target.getX() != bx || target.getY() != by || target.getZ() != bz
                     || !NATURAL_LOGS.contains(target.getType())) {
@@ -635,8 +646,62 @@ public final class TreeCapitatorFeature implements Listener {
                             continue;
                         }
                         Block neighbor = world.getBlockAt(nx, ny, nz);
-                        if (NATURAL_LOGS.contains(neighbor.getType()) && !isPlayerPlacedLog(neighbor)) {
+                        Material neighborMat = neighbor.getType();
+                        if (NATURAL_LOGS.contains(neighborMat) && !isPlayerPlacedLog(neighbor)) {
+                            // Do not drag leafless horizontal fallen logs of another species into this tree cluster
+                            if (neighborMat != mat
+                                && !isVerticalAxis(neighbor)
+                                && !hasAnyMatchingLeafNear(world, nx, ny, nz, neighborMat)) {
+                                continue;
+                            }
                             queue.add(neighbor);
+                        }
+                    }
+                }
+            }
+
+            // Dark Oak & Pale Oak (DarkOakTrunkPlacer) place 2-4 block vertical side-branch pillars
+            // around the trunk base coordinates even after the upper 2x2 trunk leans 1-2 blocks away,
+            // leaving a 1-block gap of air/leaves between the crown and those floating branch pillars.
+            // Pick up ungrounded same-species canopy branches within Chebyshev distance 2.
+            if ((mat == Material.DARK_OAK_LOG || mat == Material.PALE_OAK_LOG)
+                && (cy >= minY + 2 || !isNaturalTreeSupport(mat, current.getRelative(BlockFace.DOWN).getType()))
+                && hasAnyMatchingLeafNear(world, cx, cy, cz, mat)) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    int nx = cx + dx;
+                    if (Math.abs(nx - ox) > MAX_HORIZONTAL_RADIUS) {
+                        continue;
+                    }
+                    for (int dz = -2; dz <= 2; dz++) {
+                        int nz = cz + dz;
+                        if (Math.abs(nz - oz) > MAX_HORIZONTAL_RADIUS) {
+                            continue;
+                        }
+                        if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
+                            continue; // already covered by 26-neighbor loop above
+                        }
+                        int chunkX = nx >> 4;
+                        int chunkZ = nz >> 4;
+                        if (!Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) || !world.isChunkLoaded(chunkX, chunkZ)) {
+                            continue;
+                        }
+                        for (int dy = -1; dy <= 1; dy++) {
+                            int ny = cy + dy;
+                            if (ny < world.getMinHeight() || ny >= world.getMaxHeight()) {
+                                continue;
+                            }
+                            long key = packPos(nx, ny, nz);
+                            if (visited.contains(key)) {
+                                continue;
+                            }
+                            Block candidate = world.getBlockAt(nx, ny, nz);
+                            if (candidate.getType() != mat || isPlayerPlacedLog(candidate)) {
+                                continue;
+                            }
+                            if (isFloatingCanopyBranch(world, nx, ny, nz, mat)) {
+                                visited.add(key);
+                                queue.add(candidate);
+                            }
                         }
                     }
                 }
@@ -767,28 +832,37 @@ public final class TreeCapitatorFeature implements Listener {
                 continue;
             }
 
-            // 2. Directly above (x, y+1, z) MUST be a vertical trunk log of the same species.
-            //    This holds for every real tree (including 2x2 mega trees, acacia, cherry, fungi)
-            //    and rejects 1-block-tall ground strips or logs placed beside a trunk.
+            // 2. Directly above (x, y+1, z) MUST be a vertical trunk log of the same species
+            //    (or a natural CREAKING_HEART embedded inside a Pale Oak trunk, with PALE_OAK_LOG above it).
             long up1Key = packPos(x, y + 1, z);
-            if (types.get(up1Key) != logMat || !verticals.contains(up1Key)) {
-                continue;
-            }
-
-            // 3. At y+2 there must be a connected trunk log of the same species (straight or 1-block lean).
             int curX = x;
             int curY = y + 1;
             int curZ = z;
-            int[] next = findUpwardTrunkStep(curX, curY, curZ, logMat, types);
-            if (next == null) {
+            World world = log.getWorld();
+            if (types.get(up1Key) == logMat && verticals.contains(up1Key)) {
+                int[] next = findUpwardTrunkStep(curX, curY, curZ, logMat, types);
+                if (next == null) {
+                    if (logMat == Material.PALE_OAK_LOG
+                        && world.getBlockAt(curX, curY + 1, curZ).getType() == Material.CREAKING_HEART
+                        && types.get(packPos(curX, curY + 2, curZ)) == logMat) {
+                        curY += 2;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    curX = next[0];
+                    curY = next[1];
+                    curZ = next[2];
+                }
+            } else if (logMat == Material.PALE_OAK_LOG
+                && world.getBlockAt(x, y + 1, z).getType() == Material.CREAKING_HEART
+                && types.get(packPos(x, y + 2, z)) == logMat) {
+                curY = y + 2;
+            } else {
                 continue;
             }
-            curX = next[0];
-            curY = next[1];
-            curZ = next[2];
 
             // 4. Trace up to the top of this trunk column and verify real natural canopy overhead.
-            World world = log.getWorld();
             Set<Material> allowedLeaves = LOG_TO_LEAVES.get(logMat);
             if (allowedLeaves == null || allowedLeaves.isEmpty()) {
                 continue;
@@ -834,6 +908,63 @@ public final class TreeCapitatorFeature implements Listener {
             }
         }
         return null;
+    }
+
+    private static boolean hasAnyMatchingLeafNear(World world, int cx, int cy, int cz, Material logMat) {
+        Set<Material> allowed = LOG_TO_LEAVES.get(logMat);
+        if (allowed == null || allowed.isEmpty()) {
+            return false;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            int nx = cx + dx;
+            for (int dz = -1; dz <= 1; dz++) {
+                int nz = cz + dz;
+                int chunkX = nx >> 4;
+                int chunkZ = nz >> 4;
+                if (!Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) || !world.isChunkLoaded(chunkX, chunkZ)) {
+                    continue;
+                }
+                for (int dy = -1; dy <= 2; dy++) {
+                    int ny = cy + dy;
+                    if (ny < world.getMinHeight() || ny >= world.getMaxHeight()) {
+                        continue;
+                    }
+                    Block b = world.getBlockAt(nx, ny, nz);
+                    if (allowed.contains(b.getType()) && isNaturalCanopyBlock(b, b.getType())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether a dark-oak / pale-oak log is an ungrounded floating canopy branch pillar
+     * (generated by DarkOakTrunkPlacer up to 2 blocks off the leaned upper trunk) rather than
+     * a separate grounded neighbor tree.
+     */
+    private static boolean isFloatingCanopyBranch(World world, int x, int y, int z, Material logMat) {
+        if (!hasAnyMatchingLeafNear(world, x, y, z, logMat)) {
+            return false;
+        }
+        // Walk down along this vertical log column; a floating side-branch ends in air/leaves within <= 5 blocks
+        int minY = world.getMinHeight();
+        int curY = y;
+        for (int step = 0; step < 6 && curY > minY; step++) {
+            Material below = world.getBlockAt(x, curY - 1, z).getType();
+            if (below == logMat) {
+                curY--;
+                continue;
+            }
+            // If this column rests on tree soil or solid terrain, it's a grounded trunk (another tree), not a floating branch
+            if (isNaturalTreeSupport(logMat, below)) {
+                return false;
+            }
+            return below.isAir() || below.name().endsWith("_LEAVES")
+                || below == Material.PALE_HANGING_MOSS || below == Material.VINE;
+        }
+        return false;
     }
 
     private static int countNaturalLeavesNear(World world, int cx, int cy, int cz, Set<Material> allowedLeaves) {
@@ -1003,6 +1134,15 @@ public final class TreeCapitatorFeature implements Listener {
     }
 
     private static boolean isHardBuildingBlock(Material mat) {
+        // Explicit natural worldgen exceptions before suffix/prefix checks:
+        // PALE_MOSS_CARPET grows directly against Pale Oak trunks in Pale Gardens;
+        // MOSS_CARPET grows in Lush Caves/Jungles; NETHER_QUARTZ_ORE in Nether; SMOOTH_BASALT in geodes.
+        if (mat == Material.PALE_MOSS_CARPET
+            || mat == Material.MOSS_CARPET
+            || mat == Material.NETHER_QUARTZ_ORE
+            || mat == Material.SMOOTH_BASALT) {
+            return false;
+        }
         String name = mat.name();
         if (name.startsWith("STRIPPED_")
             || name.endsWith("_PLANKS")
@@ -1017,7 +1157,6 @@ public final class TreeCapitatorFeature implements Listener {
             || name.endsWith("_CARPET")
             || name.endsWith("_CONCRETE")
             || name.endsWith("_CONCRETE_POWDER")
-            || name.endsWith("_TERRACOTTA")
             || name.endsWith("_GLAZED_TERRACOTTA")
             || name.endsWith("_GLASS")
             || name.endsWith("_GLASS_PANE")
@@ -1062,6 +1201,7 @@ public final class TreeCapitatorFeature implements Listener {
             || name.endsWith("_WALL")
             || name.endsWith("_BUTTON")
             || name.endsWith("_PRESSURE_PLATE")
+            || name.endsWith("_TERRACOTTA")
             || name.contains("TORCH")
             || name.contains("LANTERN")
             || name.endsWith("_CANDLE")) {
