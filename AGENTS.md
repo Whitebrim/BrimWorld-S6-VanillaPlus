@@ -79,6 +79,14 @@ loadbefore: [BlueMap]
 ### `DimensionLockFeature`
 - Намеренно блокирует Незер и Энд даже для админов в `SURVIVAL`, чтобы случайно не зайти раньше открытия. Обход: `CREATIVE`/`SPECTATOR` или явное право `brimvanillaplus.dimlock.bypass`.
 
+### `PersonalLootFeature` (персональный лут данжей)
+- **Хранение без глобального кэша:** таблица лута (`personal_loot_table`), список полностью забравших игроков (`personal_loot_empty`) и GZIP-сжатые массивы оставшихся предметов (`personal_loot_items_<uuid>` через `ItemStack.serializeItemsAsBytes`) хранятся строго в `PersistentDataContainer` самого контейнера (`TileState` или `StorageMinecart`). Все записи выполняются строго в region/entity-потоке владельца контейнера (`Bukkit.isOwnedByCurrentRegion` / `RegionScheduler` / `EntityScheduler`), чтобы исключить cross-region `ThreadCheck` при закрытии GUI.
+- **Двойные сундуки:** каждая половинка хранит свои 27 слотов независимо в собственном `TileState` PDC; при открытии склеиваются в виртуальный 54-слотовый GUI, а при сломе одной половинки через `Shift` вторая половинка остаётся полностью рабочей. `LootSession.brokenKeys` гарантирует, что при сломе одной половинки оставшаяся всё равно корректно сохранится у активных зрителей.
+- **Конверсия без багов снапшота `CraftLootable.applyTo`:** при первичной конверсии ванильного `Lootable` сначала пишем ключ `LootTable` в PDC, затем сбрасываем `lootable.setLootTable(null)`, очищаем `container.getSnapshotInventory().clear()` (именно snapshot, а не только live inventory) и вызываем `tile.update(true, false)`.
+- **Анти-дюп при `Shift`-сломе:** отмена без `Shift` выполняется на `EventPriority.HIGH`, а выдача оставшегося личного лута ломающему игроку и закрытие чужих GUI — строго на `EventPriority.MONITOR` (`ignoreCancelled = true`), чтобы защитные плагины или spawn protection не могли превратить отменённый слом в дюп.
+- **Воронки и `HOPPER_MINECART`:** в `RandomizableContainer.unpackLootTable` NMS сбрасывает `lootTable` до `LootGenerateEvent`, поэтому `onLootGenerate` при `event.getEntity() == null` не просто отменяет событие, но и переносит `event.getLootTable().getKey()` в PDC контейнера.
+- **Исключённые миры и объекты:** архив S1 (`pastPortal.isPastWorld(world)`) и `personal-loot.blacklisted-worlds` не затрагиваются; рамки с элитрами на кораблях Энда намеренно не трогаются (чистая ванилла).
+
 ---
 
 ## 4. Безопасность и деплой

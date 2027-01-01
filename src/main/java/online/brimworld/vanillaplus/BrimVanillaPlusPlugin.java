@@ -19,6 +19,7 @@ public final class BrimVanillaPlusPlugin extends JavaPlugin implements CommandEx
     private GraveGuardFeature graveGuardFeature;
     private JoinProtectionFeature joinProtectionFeature;
     private AutoRestartFeature autoRestartFeature;
+    private PersonalLootFeature personalLootFeature;
     private SkinBridgeServer skinBridge;
     private BlueMapSkinSyncFeature blueMapSkinSync;
     private PlayerEncounterFeature encounterFeature;
@@ -47,6 +48,7 @@ public final class BrimVanillaPlusPlugin extends JavaPlugin implements CommandEx
         this.pastPortal = new PastPortalFeature(this);
         this.pastPortal.init();
 
+        this.personalLootFeature = new PersonalLootFeature(this, pastPortal);
         this.dimensionLock = new DimensionLockFeature(this);
 
         getServer().getPluginManager().registerEvents(debugStickFeature, this);
@@ -55,6 +57,7 @@ public final class BrimVanillaPlusPlugin extends JavaPlugin implements CommandEx
         getServer().getPluginManager().registerEvents(graveGuardFeature, this);
         getServer().getPluginManager().registerEvents(joinProtectionFeature, this);
         getServer().getPluginManager().registerEvents(autoRestartFeature, this);
+        getServer().getPluginManager().registerEvents(personalLootFeature, this);
         getServer().getPluginManager().registerEvents(new InvisibleFramesFeature(), this);
         getServer().getPluginManager().registerEvents(new CropHarvestFeature(coreProtect), this);
         getServer().getPluginManager().registerEvents(pastPortal, this);
@@ -114,11 +117,14 @@ public final class BrimVanillaPlusPlugin extends JavaPlugin implements CommandEx
             readyCmd.setTabCompleter(autoRestartFeature);
         }
 
-        getLogger().info("BrimVanillaPlus успешно запущен (Палочка отладки + CoreProtect, Невидимый свет, Умный TreeCapitator, Невидимые рамки, Грядные овощи, SkinBridge + BlueMap-скины, Альбом встреч, Био-баблы FlectonePulse, Портал в прошлое S1, DimensionLock).");
+        getLogger().info("BrimVanillaPlus успешно запущен (Палочка отладки + CoreProtect, Невидимый свет, Умный TreeCapitator, Личный лут данжей, Невидимые рамки, Грядные овощи, SkinBridge + BlueMap-скины, Альбом встреч, Био-баблы FlectonePulse, Портал в прошлое S1, DimensionLock).");
     }
 
     @Override
     public void onDisable() {
+        if (personalLootFeature != null) {
+            personalLootFeature.stop();
+        }
         if (treeCapitatorFeature != null) {
             treeCapitatorFeature.stop();
         }

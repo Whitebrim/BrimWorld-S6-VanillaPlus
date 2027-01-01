@@ -42,3 +42,11 @@ auto-restart:
   max-postpones: 3
   extend-window-seconds: 90
   ready-countdown-seconds: 30
+
+personal-loot:
+  enabled: true
+  allow-shift-break: true
+  prevent-putting-items: true
+  prevent-explosions: true
+  prevent-hoppers: true
+  blacklisted-worlds: []
