@@ -1,5 +1,6 @@
 package online.brimworld.vanillaplus;
 
+import io.papermc.paper.event.entity.EntityInsideBlockEvent;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
@@ -7,6 +8,7 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.PortalType;
 import org.bukkit.Sound;
@@ -15,19 +17,26 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityPortalEnterEvent;
 import org.bukkit.event.entity.EntityPortalEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -45,6 +54,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * Locks access to Nether (with automatic scheduled unlock at e.g. 2027-01-03 12:00 MSK)
  * and The End (manual admin unlock, no timer) for BrimWorld S6.
  * Does NOT affect Season 1 archive dimensions (brimworld:s1_*).
+ *
+ * <p>CanvasMC / Folia 26.4.1 note: Folia/CanvasMC replaced vanilla synchronous portal
+ * transitions with async {@code portalToAsync}, so legacy {@link PlayerPortalEvent},
+ * {@link EntityPortalEvent}, and {@link PlayerTeleportEvent} do NOT fire for Nether/End
+ * portals. This class hooks all CanvasMC/Paper layers:
+ * {@link EntityInsideBlockEvent}, {@link EntityPortalEnterEvent},
+ * {@code io.canvasmc.canvas.event.EntityPortalAsyncEvent},
+ * {@code io.canvasmc.canvas.event.EntityTeleportAsyncEvent},
+ * {@link PlayerChangedWorldEvent}, {@link PlayerJoinEvent}, and a periodic enforcement sweep.
  */
 public final class DimensionLockFeature implements Listener, CommandExecutor, TabCompleter {
     private static final MiniMessage MM = MiniMessage.miniMessage();
@@ -57,6 +75,7 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
 
     private final JavaPlugin plugin;
     private final Map<UUID, Long> lastNotifyMs = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastEjectMs = new ConcurrentHashMap<>();
 
     private volatile boolean enabled;
     private volatile boolean netherLocked;
@@ -68,6 +87,7 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
     private volatile boolean endAnnounced;
 
     private ScheduledTask timerTask;
+    private boolean canvasHooksRegistered;
 
     public DimensionLockFeature(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -116,6 +136,8 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
     }
 
     public void start() {
+        registerCanvasAsyncHooks();
+
         World nether = Bukkit.getWorld(KEY_NETHER);
         String scaleStr = nether != null ? String.valueOf(nether.getCoordinateScale()) : "N/A";
 
@@ -123,15 +145,117 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
         checkTimers(false);
 
         plugin.getLogger().info(String.format(
-            "DimensionLock: Незер [%s, coordinate_scale=%s], Энд [%s]",
+            "DimensionLock: Незер [%s, coordinate_scale=%s], Энд [%s] (CanvasMC async-хуки: %s)",
             netherLocked ? ("ЗАКРЫТ" + (netherUnlockAt != null ? " до " + formatMsk(netherUnlockAt) : "")) : "ОТКРЫТ",
             scaleStr,
-            endLocked ? ("ЗАКРЫТ" + (endUnlockAt != null ? " до " + formatMsk(endUnlockAt) : " до ручного открытия")) : "ОТКРЫТ"
+            endLocked ? ("ЗАКРЫТ" + (endUnlockAt != null ? " до " + formatMsk(endUnlockAt) : " до ручного открытия")) : "ОТКРЫТ",
+            canvasHooksRegistered ? "активны" : "не найдены (используются Paper-хуки)"
         ));
 
         if (enabled) {
-            this.timerTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, task -> checkTimers(true), 100L, 100L);
+            this.timerTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, task -> {
+                checkTimers(true);
+                ejectLockedPlayers();
+            }, 40L, 100L);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerCanvasAsyncHooks() {
+        if (canvasHooksRegistered) return;
+        int registered = 0;
+
+        // 1. io.canvasmc.canvas.event.EntityPortalAsyncEvent (fires in Entity.portalToAsync before region transfer)
+        try {
+            Class<? extends Event> portalAsyncCls =
+                (Class<? extends Event>) Class.forName("io.canvasmc.canvas.event.EntityPortalAsyncEvent");
+            Method getEntity = portalAsyncCls.getMethod("getEntity");
+            Method getTo = portalAsyncCls.getMethod("getTo");
+            Method setCancelled = portalAsyncCls.getMethod("setCancelled", boolean.class);
+
+            EventExecutor exec = (listener, event) -> {
+                if (!enabled || !portalAsyncCls.isInstance(event)) return;
+                try {
+                    World toWorld = (World) getTo.invoke(event);
+                    if (!isLockedWorld(toWorld)) return;
+                    Entity entity = (Entity) getEntity.invoke(event);
+                    boolean isNether = KEY_NETHER.equals(toWorld.getKey());
+                    if (entity instanceof Player player) {
+                        if (canBypass(player)) {
+                            notifyAdminBypass(player, isNether ? "Незер" : "Энд");
+                            return;
+                        }
+                        setCancelled.invoke(event, true);
+                        notifyBlocked(player, isNether);
+                    } else {
+                        setCancelled.invoke(event, true);
+                    }
+                } catch (ReflectiveOperationException ex) {
+                    plugin.getLogger().warning("DimensionLock EntityPortalAsyncEvent error: " + ex.getMessage());
+                }
+            };
+            Bukkit.getPluginManager().registerEvent(portalAsyncCls, this, EventPriority.HIGHEST, exec, plugin, true);
+            registered++;
+        } catch (ClassNotFoundException ignored) {
+            // Not running on CanvasMC
+        } catch (Throwable t) {
+            plugin.getLogger().warning("DimensionLock: не удалось зарегистрировать EntityPortalAsyncEvent: " + t.getMessage());
+        }
+
+        // 2. io.canvasmc.canvas.event.EntityTeleportAsyncEvent (fires for plugin/command/pearl teleportAsync)
+        try {
+            Class<? extends Event> tpAsyncCls =
+                (Class<? extends Event>) Class.forName("io.canvasmc.canvas.event.EntityTeleportAsyncEvent");
+            Method getEntity = tpAsyncCls.getMethod("getEntity");
+            Method getFrom = tpAsyncCls.getMethod("getFrom");
+            Method getTo = tpAsyncCls.getMethod("getTo");
+            Method getCause = tpAsyncCls.getMethod("getCause");
+            Method setCancelled = tpAsyncCls.getMethod("setCancelled", boolean.class);
+
+            EventExecutor exec = (listener, event) -> {
+                if (!enabled || !tpAsyncCls.isInstance(event)) return;
+                try {
+                    // Portal transfers have a non-PluginTeleportAsyncState in CanvasMC;
+                    // cancelling EntityTeleportAsyncEvent on portal causes throws IllegalStateException.
+                    // Portals are already cleanly blocked by EntityInsideBlockEvent + EntityPortalEnterEvent + EntityPortalAsyncEvent.
+                    PlayerTeleportEvent.TeleportCause cause = (PlayerTeleportEvent.TeleportCause) getCause.invoke(event);
+                    if (cause == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL
+                        || cause == PlayerTeleportEvent.TeleportCause.END_PORTAL
+                        || cause == PlayerTeleportEvent.TeleportCause.END_GATEWAY) {
+                        return;
+                    }
+                    Location from = (Location) getFrom.invoke(event);
+                    Location to = (Location) getTo.invoke(event);
+                    World fromWorld = from != null ? from.getWorld() : null;
+                    World toWorld = to != null ? to.getWorld() : null;
+                    if (toWorld == null || toWorld.equals(fromWorld) || !isLockedWorld(toWorld)) {
+                        return;
+                    }
+                    Entity entity = (Entity) getEntity.invoke(event);
+                    boolean isNether = KEY_NETHER.equals(toWorld.getKey());
+                    if (entity instanceof Player player) {
+                        if (canBypass(player)) {
+                            notifyAdminBypass(player, isNether ? "Незер" : "Энд");
+                            return;
+                        }
+                        setCancelled.invoke(event, true);
+                        notifyBlocked(player, isNether);
+                    } else {
+                        setCancelled.invoke(event, true);
+                    }
+                } catch (ReflectiveOperationException ex) {
+                    plugin.getLogger().warning("DimensionLock EntityTeleportAsyncEvent error: " + ex.getMessage());
+                }
+            };
+            Bukkit.getPluginManager().registerEvent(tpAsyncCls, this, EventPriority.HIGHEST, exec, plugin, true);
+            registered++;
+        } catch (ClassNotFoundException ignored) {
+            // Not running on CanvasMC
+        } catch (Throwable t) {
+            plugin.getLogger().warning("DimensionLock: не удалось зарегистрировать EntityTeleportAsyncEvent: " + t.getMessage());
+        }
+
+        this.canvasHooksRegistered = registered > 0;
     }
 
     public void stop() {
@@ -173,6 +297,44 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
         if (changed) {
             persistConfig();
         }
+    }
+
+    private void ejectLockedPlayers() {
+        if (!enabled || (!netherLocked && !endLocked)) return;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            player.getScheduler().run(plugin, task -> {
+                if (!player.isOnline()) return;
+                if (isLockedWorld(player.getWorld()) && !canBypass(player)) {
+                    ejectToOverworld(player, KEY_NETHER.equals(player.getWorld().getKey()));
+                }
+            }, null);
+        }
+    }
+
+    private void ejectToOverworld(Player player, boolean fromNether) {
+        long now = System.currentTimeMillis();
+        long prev = lastEjectMs.getOrDefault(player.getUniqueId(), 0L);
+        if (now - prev < 4000L) {
+            return;
+        }
+        lastEjectMs.put(player.getUniqueId(), now);
+
+        World overworld = Bukkit.getWorld(KEY_OVERWORLD);
+        if (overworld == null) return;
+        Location spawn = overworld.getSpawnLocation().clone().add(0.5, 0.5, 0.5);
+        plugin.getLogger().info("DimensionLock: возвращаем " + player.getName()
+            + " из закрытого измерения (" + (fromNether ? "Незер" : "Энд") + ") на спавн Верхнего мира.");
+        player.teleportAsync(spawn).thenAccept(ok -> {
+            if (Boolean.TRUE.equals(ok)) {
+                player.getScheduler().run(plugin, t2 -> {
+                    if (!player.isOnline()) return;
+                    notifyBlocked(player, fromNether);
+                    player.sendMessage(MM.deserialize(
+                        "<gold>[BrimWorld]</gold> <yellow>Это измерение сейчас закрыто — вы перенесены на спавн Верхнего мира.</yellow>"
+                    ));
+                }, null);
+            }
+        });
     }
 
     private void broadcastUnlock(String dim) {
@@ -222,7 +384,92 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
             && (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR);
     }
 
-    // ==================== PORTAL & TELEPORT GUARDS ====================
+    // ==================== CANVASMC / PAPER PORTAL ENTRY GUARDS ====================
+
+    /**
+     * Primary portal block guard on CanvasMC/Folia 26.4.1.
+     * Fires inside NetherPortalBlock.entityInside and EndPortalBlock.entityInside
+     * BEFORE entity.setAsInsidePortal(...) is called.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityInsidePortalBlock(EntityInsideBlockEvent event) {
+        if (!enabled) return;
+        Material type = event.getBlock().getType();
+        boolean isNetherPortal = type == Material.NETHER_PORTAL;
+        boolean isEndPortal = type == Material.END_PORTAL;
+        if (!isNetherPortal && !isEndPortal) return;
+
+        // Only block outbound entry from S6 Overworld (allow returning from Nether/End & ignore S1 archive worlds)
+        World world = event.getBlock().getWorld();
+        if (!KEY_OVERWORLD.equals(world.getKey())) return;
+
+        if (isNetherPortal && isNetherLocked()) {
+            Entity entity = event.getEntity();
+            if (entity instanceof Player player) {
+                if (canBypass(player)) {
+                    notifyAdminBypass(player, "Незер");
+                    return;
+                }
+                event.setCancelled(true);
+                notifyBlocked(player, true);
+            } else {
+                event.setCancelled(true);
+            }
+            return;
+        }
+
+        if (isEndPortal && isEndLocked()) {
+            Entity entity = event.getEntity();
+            if (entity instanceof Player player) {
+                if (canBypass(player)) {
+                    notifyAdminBypass(player, "Энд");
+                    return;
+                }
+                event.setCancelled(true);
+                notifyBlocked(player, false);
+                if (player.getVelocity().getY() < 0.35) {
+                    player.setVelocity(new Vector(0, 0.55, 0));
+                }
+            } else {
+                event.setCancelled(true);
+            }
+        }
+    }
+
+    /**
+     * Secondary portal block guard. On CanvasMC 26.4.1 EntityPortalEnterEvent implements Cancellable
+     * and returns before setAsInsidePortal when cancelled.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityPortalEnter(EntityPortalEnterEvent event) {
+        if (!enabled) return;
+        World world = event.getLocation().getWorld();
+        if (world == null || !KEY_OVERWORLD.equals(world.getKey())) return;
+
+        PortalType type = event.getPortalType();
+        boolean blockNether = type == PortalType.NETHER && isNetherLocked();
+        boolean blockEnd = type == PortalType.ENDER && isEndLocked();
+        if (!blockNether && !blockEnd) return;
+
+        Entity entity = event.getEntity();
+        if (entity instanceof Player player) {
+            if (canBypass(player)) {
+                notifyAdminBypass(player, blockNether ? "Незер" : "Энд");
+                return;
+            }
+            if (event instanceof Cancellable cancellable) {
+                cancellable.setCancelled(true);
+            }
+            notifyBlocked(player, blockNether);
+            if (blockEnd && player.getVelocity().getY() < 0.35) {
+                player.setVelocity(new Vector(0, 0.55, 0));
+            }
+        } else if (event instanceof Cancellable cancellable) {
+            cancellable.setCancelled(true);
+        }
+    }
+
+    // ==================== LEGACY BUKKIT PORTAL & TELEPORT GUARDS ====================
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerPortal(PlayerPortalEvent event) {
@@ -252,7 +499,6 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
             }
             event.setCancelled(true);
             notifyBlocked(player, false);
-            // Gently lift the player out of an activated End Portal frame so they don't stay stuck inside it
             player.setVelocity(new Vector(0, 0.5, 0));
         }
     }
@@ -297,6 +543,24 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
         }
     }
 
+    // ==================== FALLBACK WORLD-ENTRY ENFORCEMENT ====================
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
+        if (!enabled) return;
+        Player player = event.getPlayer();
+        if (!isLockedWorld(player.getWorld()) || canBypass(player)) {
+            return;
+        }
+        boolean fromNether = KEY_NETHER.equals(player.getWorld().getKey());
+        player.getScheduler().run(plugin, task -> {
+            if (!player.isOnline()) return;
+            if (isLockedWorld(player.getWorld()) && !canBypass(player)) {
+                ejectToOverworld(player, fromNether);
+            }
+        }, null);
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerJoin(PlayerJoinEvent event) {
         if (!enabled) return;
@@ -304,17 +568,12 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
         if (!isLockedWorld(player.getWorld()) || canBypass(player)) {
             return;
         }
-        World overworld = Bukkit.getWorld(KEY_OVERWORLD);
-        if (overworld == null) return;
-        Location spawn = overworld.getSpawnLocation().clone().add(0.5, 0.5, 0.5);
+        boolean fromNether = KEY_NETHER.equals(player.getWorld().getKey());
         player.getScheduler().run(plugin, task -> {
             if (!player.isOnline()) return;
-            player.teleportAsync(spawn).thenAccept(ok -> {
-                if (Boolean.TRUE.equals(ok)) {
-                    player.getScheduler().run(plugin, t2 ->
-                        player.sendMessage(MM.deserialize("<gold>[BrimWorld]</gold> <yellow>Это измерение сейчас закрыто — вы перенесены на спавн Верхнего мира.</yellow>")), null);
-                }
-            });
+            if (isLockedWorld(player.getWorld()) && !canBypass(player)) {
+                ejectToOverworld(player, fromNether);
+            }
         }, null);
     }
 
@@ -421,13 +680,15 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
                     netherLocked = true;
                     netherAnnounced = false;
                     persistConfig();
-                    sender.sendMessage(MM.deserialize("<yellow>Незер снова запечатан.</yellow>"));
+                    ejectLockedPlayers();
+                    sender.sendMessage(MM.deserialize("<yellow>Незер снова запечатан (игроки без обхода перенесены на спавн).</yellow>"));
                 } else {
                     endLocked = true;
                     endUnlockAt = null;
                     endAnnounced = false;
                     persistConfig();
-                    sender.sendMessage(MM.deserialize("<yellow>Энд снова запечатан.</yellow>"));
+                    ejectLockedPlayers();
+                    sender.sendMessage(MM.deserialize("<yellow>Энд снова запечатан (игроки без обхода перенесены на спавн).</yellow>"));
                 }
                 return true;
             }
@@ -457,6 +718,7 @@ public final class DimensionLockFeature implements Listener, CommandExecutor, Ta
                 }
                 persistConfig();
                 checkTimers(true);
+                ejectLockedPlayers();
                 sendStatus(sender);
                 return true;
             }

@@ -80,6 +80,11 @@ loadbefore: [BlueMap]
 
 ### `DimensionLockFeature`
 - Намеренно блокирует Незер и Энд даже для админов в `SURVIVAL`, чтобы случайно не зайти раньше открытия. Обход: `CREATIVE`/`SPECTATOR` или явное право `brimvanillaplus.dimlock.bypass`.
+- **Критично про CanvasMC / Folia 26.4.1:** классические Bukkit-ивенты `PlayerPortalEvent`, `EntityPortalEvent` и `PlayerTeleportEvent` **НЕ вызываются** при входе в порталы и `teleportAsync` (CanvasMC перешёл на `Entity.portalToAsync` / `Entity.teleportAsync$internal`). Поэтому блокировка обязана работать через:
+  1. `EntityInsideBlockEvent` (`Material.NETHER_PORTAL` / `END_PORTAL` из `minecraft:overworld`, отменяется до `entity.setAsInsidePortal`) + `EntityPortalEnterEvent` (`Cancellable` в CanvasMC);
+  2. `io.canvasmc.canvas.event.EntityPortalAsyncEvent` (регистрируется через `PluginManager.registerEvent`, чистый `return false` до выставления region transfer state);
+  3. `io.canvasmc.canvas.event.EntityTeleportAsyncEvent` — **строго НЕ отменять** для `TeleportCause.NETHER_PORTAL` / `END_PORTAL` / `END_GATEWAY`, иначе `Entity.teleportAsync$internal` бросит `IllegalStateException` при не-`PluginTeleportAsyncState`;
+  4. `PlayerChangedWorldEvent` + `PlayerJoinEvent` + периодический sweep раз в 5с, который принудительно возвращает нарушителей на спавн Верхнего мира.
 
 ### `PersonalLootFeature` (персональный лут данжей)
 - **Хранение без глобального кэша:** таблица лута (`personal_loot_table`), список полностью забравших игроков (`personal_loot_empty`) и GZIP-сжатые массивы оставшихся предметов (`personal_loot_items_<uuid>` через `ItemStack.serializeItemsAsBytes`) хранятся строго в `PersistentDataContainer` самого контейнера (`TileState` или `StorageMinecart`). Все записи выполняются строго в region/entity-потоке владельца контейнера (`Bukkit.isOwnedByCurrentRegion` / `RegionScheduler` / `EntityScheduler`), чтобы исключить cross-region `ThreadCheck` при закрытии GUI.
