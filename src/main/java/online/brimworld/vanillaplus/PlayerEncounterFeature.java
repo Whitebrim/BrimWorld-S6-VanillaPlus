@@ -45,6 +45,7 @@ public final class PlayerEncounterFeature implements Listener {
     private final String seasonId;
 
     private final Set<String> knownPairs = ConcurrentHashMap.newKeySet();
+    private final Set<String> reportedSeasonPlayers = ConcurrentHashMap.newKeySet();
     private final HttpClient httpClient;
     private final ExecutorService executor;
 
@@ -72,9 +73,10 @@ public final class PlayerEncounterFeature implements Listener {
         // Preload already-known pairs from portal so we do zero HTTP traffic for repeated encounters
         executor.submit(this::loadKnownPairs);
 
-        // Attach scheduler to any players already online (e.g. after reload)
+        // Attach scheduler and report season join for players already online (e.g. after reload)
         for (Player p : Bukkit.getOnlinePlayers()) {
             attachTracker(p);
+            reportSeasonJoinAsync(p.getName());
         }
     }
 
@@ -84,7 +86,41 @@ public final class PlayerEncounterFeature implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        attachTracker(event.getPlayer());
+        Player player = event.getPlayer();
+        attachTracker(player);
+        reportSeasonJoinAsync(player.getName());
+    }
+
+    private void reportSeasonJoinAsync(String playerName) {
+        if (token == null || token.isBlank() || playerName == null || playerName.isBlank()) {
+            return;
+        }
+        String key = playerName.toLowerCase(Locale.ROOT);
+        if (!reportedSeasonPlayers.add(key)) {
+            return;
+        }
+        executor.submit(() -> {
+            try {
+                JsonObject body = new JsonObject();
+                body.addProperty("username", playerName);
+                body.addProperty("season", seasonId);
+
+                HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(portalUrl + "/api/internal/season-join"))
+                    .timeout(Duration.ofSeconds(4))
+                    .header("X-Bridge-Token", token)
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
+                    .build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() != 200) {
+                    reportedSeasonPlayers.remove(key);
+                }
+            } catch (Exception e) {
+                // Retry on next join if portal was temporarily restarting
+                reportedSeasonPlayers.remove(key);
+            }
+        });
     }
 
     private void attachTracker(Player player) {
