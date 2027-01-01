@@ -1,0 +1,44 @@
+skin-bridge:
+  enabled: true
+  bind: "127.0.0.1"
+  port: 25590
+  token: "CHANGE_ME_ON_DEPLOY"
+  portal-url: "http://127.0.0.1:18090"
+  public-url: "https://brimworld.online"
+  season-id: "S6"
+  code-ttl-seconds: 600
+  server-name: "BrimWorld S6"
+
+past-portal:
+  enabled: true
+  cooldown-seconds: 5
+  combat-lock-seconds: 10
+  s1-spawn:
+    x: 16.5
+    y: 92.0
+    z: -16.5
+
+dimension-lock:
+  enabled: true
+  nether:
+    locked: true
+    unlock-at: "2027-01-03T12:00:00+03:00"
+    announced: false
+  end:
+    locked: true
+    unlock-at: ""
+    announced: false
+
+auto-restart:
+  enabled: true
+  timezone: "Europe/Moscow"
+  min-daily-uptime-hours: 12
+  force-after-uptime-hours: 96
+  daytime-start: "12:00"
+  daytime-end: "22:00"
+  empty-grace-seconds: 30
+  default-countdown-seconds: 300
+  postpone-minutes: 5
+  max-postpones: 3
+  extend-window-seconds: 90
+  ready-countdown-seconds: 30

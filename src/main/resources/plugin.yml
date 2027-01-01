@@ -1,0 +1,82 @@
+name: BrimVanillaPlus
+version: 1.0.0
+main: online.brimworld.vanillaplus.BrimVanillaPlusPlugin
+api-version: '1.21'
+folia-supported: true
+softdepend: [CoreProtect, SkinsRestorer, FlectonePulse, AxGraves]
+loadbefore: [BlueMap]
+description: BrimWorld S6 Vanilla+ mechanics (Survival Debug Stick with CoreProtect logging, Invisible Item Frames, Farmland Harvest, Skin Portal Bridge, Encounter Album, Season 1 Past Portal, and Dimension Lock)
+authors: [BrimWorld]
+
+commands:
+  skinweb:
+    description: Получить код для входа на сайт смены скинов brimworld.online
+    aliases: [site, web, skinportal, скинсайт]
+    usage: /skinweb
+  brimstick:
+    description: Выдать себе палочку отладки выживания (для админов)
+    permission: brimvanillaplus.admin
+    usage: /brimstick
+  brimlight:
+    description: Выдать себе блоки невидимого света (для админов)
+    permission: brimvanillaplus.admin
+    usage: /brimlight [кол-во]
+    aliases: [bl]
+  past:
+    description: Открыть портал в прошлое (BrimWorld S1, 2022) или вернуться обратно в S6
+    aliases: [s1, прошлое, назад, present]
+    usage: /past [spawn]
+  dimlock:
+    description: Статус и управление доступом к Незеру и Энду
+    aliases: [dimensions, измерения]
+    usage: /dimlock [status|open|close|timer]
+  brimrestart:
+    description: Управление плановыми и ручными перезагрузками сервера
+    permission: brimvanillaplus.admin
+    aliases: [brestart, srestart, autorestart, перезагрузка]
+    usage: /brimrestart [status|<время> [причина]|force|empty|delay|cancel|now]
+  delay:
+    description: Отложить перезагрузку сервера на +5 минут
+    permission: brimvanillaplus.restart.vote
+    aliases: [postpone, отложить]
+    usage: /delay
+  ready:
+    description: Подтвердить завершение дел — можно перезагружать сервер
+    permission: brimvanillaplus.restart.vote
+    aliases: [готово, canrestart]
+    usage: /ready
+
+permissions:
+  brimvanillaplus.admin:
+    description: Права администратора BrimVanillaPlus
+    default: op
+  brimvanillaplus.debugstick:
+    description: Использование палочки отладки выживания
+    default: true
+  brimvanillaplus.light:
+    description: Установка, настройка яркости и разрушение невидимого света в выживании
+    default: true
+  brimvanillaplus.treecapitator:
+    description: Умная рубка деревьев топором с автопосадкой саженцев
+    default: true
+  brimvanillaplus.invisframe:
+    description: Скрытие рамок ножницами (Shift+ПКМ)
+    default: true
+  brimvanillaplus.harvest:
+    description: Сбор грядных культур ПКМ
+    default: true
+  brimvanillaplus.skinweb:
+    description: Получение кода для сайта смены скинов
+    default: true
+  brimvanillaplus.biobubble:
+    description: Просмотр текста «О себе» над головой игрока по Shift+ПКМ
+    default: true
+  brimvanillaplus.past:
+    description: Доступ к порталу в прошлое (BrimWorld S1)
+    default: true
+  brimvanillaplus.dimlock.bypass:
+    description: Безусловный обход блокировки Незера и Энда
+    default: false
+  brimvanillaplus.restart.vote:
+    description: Голосование за перенос перезагрузки (/delay)
+    default: true

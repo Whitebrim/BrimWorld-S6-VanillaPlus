@@ -1,0 +1,95 @@
+# AGENTS.md — BrimWorld-S6-VanillaPlus (`BrimVanillaPlus`)
+
+Этот файл содержит критичные архитектурные и эксплуатационные детали, которые **неочевидны при беглом чтении кода**. Обязательно учитывайте их при любых правках и сборках.
+
+---
+
+## 1. Платформа, сборка и Folia-безопасность
+
+- **Целевое ядро:** `CanvasMC 26.4.1` (Folia-форк с regionized multithreading) на Java 25 (ZGC). Компиляция — `--release 21` против `io.papermc.paper:paper-api:26.4.build.57-alpha`.
+- **Никакого `Bukkit.getScheduler()`:** плагин объявлен с `folia-supported: true`. Используйте строго:
+  - `Bukkit.getGlobalRegionScheduler()` — для глобальных таймеров, управления мирами, `Bukkit.shutdown()`, консольных задач;
+  - `Bukkit.getRegionScheduler()` — для операций с блоками по `Location`;
+  - `player.getScheduler()` и `player.teleportAsync(...)` — для действий с игроком (сообщения, звуки, кик, модификаторы атрибутов, телепорт).
+- **Проверка владения регионом при обходе соседних чанков:** перед обращением к `world.getBlockAt(nx, ny, nz)` за пределами исходного чанка (например, в BFS `TreeCapitatorFeature` или `onStructureGrow`) **всегда** проверяйте:
+  ```java
+  Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) && world.isChunkLoaded(chunkX, chunkZ)
+  ```
+  Без этого Folia роняет регион с `ThreadCheck` ошибкой.
+- **Создание кастомных миров в 26.4.1:** `WorldCreator.ofNameAndKey(...)` в Paper/CanvasMC 26.4.1 бросает исключение. Используйте строго `WorldCreator.ofKey(NamespacedKey)` (см. `PastPortalFeature`).
+- **Команда сборки:** `mvn clean package` (публичные репозитории PaperMC, PlayPro CoreProtect, CodeMC SkinsRestorer — никаких локальных `systemPath`).
+
+---
+
+## 2. Порядок загрузки и reflection-интеграции (НЕ ломать!)
+
+В `src/main/resources/plugin.yml` задано:
+
+```yaml
+softdepend: [CoreProtect, SkinsRestorer, FlectonePulse, AxGraves]
+loadbefore: [BlueMap]
+```
+
+- **Почему `loadbefore: [BlueMap]`:** миры архива S1 (`brimworld:s1_overworld` и др.) должны быть загружены `PastPortalFeature` **до** инициализации `BlueMap`, иначе BlueMap не увидит карту `s1_past` при старте.
+- **Следствие для `BlueMapSkinSyncFeature`:** на момент `onEnable()` плагин `BlueMap` ещё **не** загружен. Поэтому `BlueMapSkinSyncFeature` цепляется через отложенный ретрай (`GlobalRegionScheduler`, 1с × 30 попыток) и грузит классы BlueMap строго через `bm.getClass().getClassLoader()` (не через собственный classloader!).
+- **Reflection-хуки без compile-time зависимостей:** `BlueMapSkinSyncFeature` (BlueMap 5.31), `PlayerBioBubbleFeature` (FlectonePulse 1.16) и `GraveGuardFeature` (AxGraves 1.34) намеренно работают через reflection + classloader целевого плагина. Если обновляете эти сторонние плагины, перепроверяйте сигнатуры через `javap`:
+  - BlueMap: `BlueMapAPIImpl.plugin()`, `Plugin.getSkinUpdater()`, приватное поле `PlayerSkinUpdater.skinUpdates` (`Map<UUID, Long>`), `PlayerSkinUpdater.updateSkin(UUID)`.
+  - AxGraves: `SpawnedGraves.getGraves()`, `Grave.getLocation()`, `Grave.countItems()`, `Grave.getStoredXP()`, приватное поле `Grave.removed`, `GraveInteractEvent`.
+  - FlectonePulse: `BubbleModule.add(FPlayer, String, Set<FPlayer>)`.
+
+---
+
+## 3. Неочевидные инварианты по модулям
+
+### `PastPortalFeature` (`/past` — архив S1)
+- Архивные миры (`brimworld:s1_overworld`, `s1_nether`, `s1_end`) на проде являются **read-only Btrfs reflink-копиями** (`autoSave = false`, `VoidChunkGenerator`, замороженные сущности). Они не должны сохранять изменения.
+- Инвентарь игроков **никогда не очищается и не сериализуется** при входе в прошлое — безопасность обеспечивается переводом в `SPECTATOR` и отменой взаимодействий.
+- **Критично про `nLogin` Limbo:** на сервере включён `nLogin` с `hide-player-stats: true`, который при выходе сохраняет `GameMode` игрока и восстанавливает его после логина. Если игрок вышел, находясь в `/past` (`SPECTATOR`), без снятия `SPECTATOR` на `PlayerQuitEvent` + `PlayerJoinEvent(LOWEST)` и 60-секундного щита на `PlayerGameModeChangeEvent(Cause.PLUGIN)` игрок может заспавниться в `SPECTATOR` в основном мире S6. **Не удаляйте этот механизм.**
+
+### `TreeCapitatorFeature`
+- **Замедление рубки:** используется transient-модификатор `Attribute.BLOCK_BREAK_SPEED` (`MULTIPLY_SCALAR_1 = (1.0 / effectiveCount) - 1.0`). Он обязан сниматься на `Abort`, `Quit`, `Death`, `SlotChange`, `SwapHand`, `SneakToggle` + 4-тиковый watchdog, иначе игрок навсегда останется с медленной рубкой.
+- **Анти-эксплойт Shift-release / F-swap:** `onBlockBreak` требует совпадения активной `ActiveMining`-сессии (тот же блок + тот же `Material` топора). Не убирайте эту проверку, иначе можно сломать 99% бревна на Shift со скоростью 1x и отпустить Shift на последнем тике.
+- **Анти-дюп саженцев и защита домов:**
+  - Поставленные игроками `NATURAL_LOGS` трекаются в `Chunk.getPersistentDataContainer()` (`placed_natural_logs`, с авто-прунингом и снятием меток на `BlockBreakEvent` и `StructureGrowEvent`) и полностью пропускаются в BFS.
+  - `computeEligibleRootKeys(cluster)` **обязан** вызываться **ДО** цикла разрушения `extraLogs`! `extraLogs` сортируется сверху вниз, поэтому к моменту разрушения корня верхних блоков ствола в мире уже нет.
+- **CoreProtect + FastLeafDecay:** на каждую пространственную ячейку `8×8×8` вызывается один синтетический `BlockBreakEvent` (под защитой `internalBreakGuard`) для срабатывания `FastLeafDecay` (его CoreProtect логирует сам); остальные брёвна логируются через `coreProtect.logRemoval(...)` напрямую, чтобы избежать дублей в CoreProtect.
+
+### `GraveGuardFeature` (обход багов `AxGraves 1.34.0`)
+- В `AxGraves 1.34.0` слушатель `PlayerInteractListener.onInteract` зарегистрирован на **`EventPriority.LOWEST`** и **не отменяет `PlayerInteractEvent`**. Из-за этого ПКМ блоком по могиле одновременно открывает/подбирает могилу и ставит блок в мир (что при `instant-pickup` и совпадении блока в могиле выглядит как дюп и замуровывает могилу).
+- **Критичный порядок приоритетов:** `GraveGuardFeature.onPlayerInteract` **должен оставаться на `EventPriority.HIGH`** (строго ПОСЛЕ `LOWEST` у `AxGraves`), чтобы `AxGraves` успел открыть/забрать могилу, а затем мы отменили постановку блока (`DENY` + `setCancelled(true)`). Если перенести его на `LOWEST`, могилы перестанут открываться кликом по блоку.
+- `GraveInteractEvent` на `LOWEST` дополнительно блокирует клики по `removed`/опустошённой могиле (пока `Grave.update()` ждёт 1 тик на `remove()`) и дебаунсит двойные клики (`150 ms`).
+
+### `BlueMapSkinSyncFeature`
+- При сбросе кастомного скина (особенно на пиратском аккаунте) в `liveTextureUrls` записывается маркер `CLEARED_SENTINEL` (`"__CLEARED__"`). Это нужно потому, что `SkinApplyEvent` — cancellable pre-apply событие, и `player.getPlayerProfile()` в этот момент ещё содержит старую текстуру. Без маркера BlueMap подтянул бы старый скин из `PlayerProfile` вместо сброса.
+
+### `JoinProtectionFeature`
+- Реальные клиенты с шейдерами и Distant Horizons могут прогружаться `20–30 секунд` после `PlayerJoinEvent` (особенно лицензии с автологином `nLogin`). Не снижайте `FULL_GRACE_MS` (`60s`) до 5–10 секунд.
+- `onTeleport` обязан обновлять `session.anchor` — иначе серверный телепорт на спавн при первом заходе (`EssentialsC` `SpawnManager`, 1-й тик) или `nLogin` мгновенно сбросит защиту.
+
+### `AutoRestartFeature`
+- Завязан на PufferPanel с `"autorestart": true`: после `Bukkit.shutdown()` процесс завершается с `exit 0`, и PufferPanel сам запускает сервер обратно.
+- Ежедневная перезагрузка работает не по фиксированному часу, а **раз в календарные сутки** (при аптайме `>= min-daily-uptime-hours: 12`) в первый момент, когда `online == 0` держится `empty-grace-seconds: 30`.
+- Дневная страховка (`daytime-start`..`daytime-end`, по умолчанию `12:00–22:00` МСК) включается только если сервер прожил `>= force-after-uptime-hours` (96ч) без единого пустого окна, и оставляет игрокам кнопку переноса.
+- `/delay` срабатывает от **1 игрока** (`+5 мин.`), повторные продления разблокируются только при `<= extend-window-seconds` (`90с`) до конца (максимум `3 × 5 = 15 мин.`), `/ready` ускоряет отсчёт до `30с` (`15с` при 1 игроке онлайн).
+
+### `SkinBridgeServer` и интеграция с `brimworld-portal`
+- Встроенный HTTP-сервер слушает **строго loopback** (`127.0.0.1:25590`) и проверяет заголовок `X-Bridge-Token`.
+- Портал (`brimworld-portal`, `http://127.0.0.1:18090`) дёргает эндпоинты `/status`, `/verify-code`, `/skin`, `/skin/upload`, `/skin/nick`, `/skin/reset`, `/whitelist/sync`; плагин ходит в портал за био (`/api/internal/player-bio`) и отправкой встреч (`/api/internal/encounters`). Не меняйте JSON-контракты без синхронного обновления `brimworld-portal`.
+
+### `DimensionLockFeature`
+- Намеренно блокирует Незер и Энд даже для админов в `SURVIVAL`, чтобы случайно не зайти раньше открытия. Обход: `CREATIVE`/`SPECTATOR` или явное право `brimvanillaplus.dimlock.bypass`.
+
+---
+
+## 4. Безопасность и деплой
+
+- **Никогда не коммитьте секреты и приватные данные:**
+  - `skin-bridge.token` в `src/main/resources/config.yml` всегда должен оставаться плейсхолдером `"CHANGE_ME_ON_DEPLOY"`.
+  - **Не добавляйте в этот публичный репозиторий** сид мира, игровой адрес/IP сервера, токены Telegram-бота, дампы БД или персональные данные игроков.
+- **Атомарная выкладка на работающий Linux-сервер:**
+  Никогда не копируйте JAR напрямую через `cp` поверх файла, открытого работающей JVM (это повреждает открытый ZipFile в памяти). Всегда используйте атомарную замену:
+  ```bash
+  install -o pufferpanel -g pufferpanel -m 0644 /tmp/BrimVanillaPlus-1.0.0.jar "$PLUGINS/BrimVanillaPlus-1.0.0.jar.new"
+  mv -f "$PLUGINS/BrimVanillaPlus-1.0.0.jar.new" "$PLUGINS/BrimVanillaPlus-1.0.0.jar"
+  ```
+- **Рестарт прода:** не перезапускайте сервер молча при живых игроках — используйте `/brimrestart 3m Обновление плагинов` или `/brimrestart empty`.
