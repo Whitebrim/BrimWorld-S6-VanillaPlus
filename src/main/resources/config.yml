@@ -54,3 +54,6 @@ personal-loot:
 quiet-villagers:
   enabled: true
   blacklisted-worlds: []
+
+woodcutter:
+  enabled: true
