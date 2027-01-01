@@ -83,6 +83,7 @@ public final class TreeCapitatorFeature implements Listener {
         Material.MANGROVE_LOG,
         Material.CHERRY_LOG,
         Material.PALE_OAK_LOG,
+        Material.POPLAR_LOG,
         Material.CRIMSON_STEM,
         Material.WARPED_STEM
     );
@@ -90,6 +91,7 @@ public final class TreeCapitatorFeature implements Listener {
     private static final Set<Material> AXES = EnumSet.of(
         Material.WOODEN_AXE,
         Material.STONE_AXE,
+        Material.COPPER_AXE,
         Material.IRON_AXE,
         Material.GOLDEN_AXE,
         Material.DIAMOND_AXE,
@@ -136,6 +138,7 @@ public final class TreeCapitatorFeature implements Listener {
         LOG_TO_SAPLING.put(Material.MANGROVE_LOG, Material.MANGROVE_PROPAGULE);
         LOG_TO_SAPLING.put(Material.CHERRY_LOG, Material.CHERRY_SAPLING);
         LOG_TO_SAPLING.put(Material.PALE_OAK_LOG, Material.PALE_OAK_SAPLING);
+        LOG_TO_SAPLING.put(Material.POPLAR_LOG, Material.POPLAR_SAPLING);
         LOG_TO_SAPLING.put(Material.CRIMSON_STEM, Material.CRIMSON_FUNGUS);
         LOG_TO_SAPLING.put(Material.WARPED_STEM, Material.WARPED_FUNGUS);
 
@@ -148,6 +151,11 @@ public final class TreeCapitatorFeature implements Listener {
         LOG_TO_LEAVES.put(Material.MANGROVE_LOG, EnumSet.of(Material.MANGROVE_LEAVES));
         LOG_TO_LEAVES.put(Material.CHERRY_LOG, EnumSet.of(Material.CHERRY_LEAVES));
         LOG_TO_LEAVES.put(Material.PALE_OAK_LOG, EnumSet.of(Material.PALE_OAK_LEAVES));
+        LOG_TO_LEAVES.put(Material.POPLAR_LOG, EnumSet.of(
+            Material.ORANGE_POPLAR_LEAVES,
+            Material.RED_POPLAR_LEAVES,
+            Material.YELLOW_POPLAR_LEAVES
+        ));
         LOG_TO_LEAVES.put(Material.CRIMSON_STEM, EnumSet.of(Material.NETHER_WART_BLOCK, Material.SHROOMLIGHT));
         LOG_TO_LEAVES.put(Material.WARPED_STEM, EnumSet.of(Material.WARPED_WART_BLOCK, Material.SHROOMLIGHT));
     }
@@ -1017,6 +1025,10 @@ public final class TreeCapitatorFeature implements Listener {
             || name.endsWith("_SIGN")
             || name.endsWith("_HANGING_SIGN")
             || name.endsWith("_SHULKER_BOX")
+            || name.endsWith("_SHELF")
+            || name.contains("COPPER_CHEST")
+            || name.contains("COPPER_BARS")
+            || name.contains("COPPER_CHAIN")
             || name.contains("BRICK")
             || name.startsWith("POLISHED_")
             || name.startsWith("SMOOTH_")
